@@ -447,6 +447,21 @@ class RenderTest(unittest.TestCase):
                 self.assertNotIn("inputs.assets-command", RENDER.render(kind))
                 self.assertNotIn("${{ runner.temp }}/release-assets", RENDER.render(kind))
 
+    def test_only_go_installs_bun_from_the_version_file_before_the_assets_command(self):
+        workflow = RENDER.render("go")
+        self.assertEqual(workflow.count("${{ inputs.bun-version-file }}"), 1)
+        self.assertIn(f"      - uses: oven-sh/setup-bun@{RENDER.BUN} # v2.2.0\n"
+                      "        if: steps.prepare.outputs.restored != 'true' && inputs.bun-version-file != ''\n"
+                      "        with:\n"
+                      "          bun-version-file: ${{ inputs.bun-version-file }}\n"
+                      "          no-cache: true\n", workflow)
+        self.assertLess(workflow.index("go vet ./..."), workflow.index("oven-sh/setup-bun@"))
+        self.assertLess(workflow.index("oven-sh/setup-bun@"), workflow.index("name: Build release assets"))
+        for kind in ("npm", "rust"):
+            with self.subTest(kind=kind):
+                self.assertNotIn("bun-version-file", RENDER.render(kind))
+                self.assertNotIn("setup-bun", RENDER.render(kind))
+
 
 class PublishTest(unittest.TestCase):
     def npm_metadata(self):

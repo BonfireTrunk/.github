@@ -130,6 +130,24 @@ The command runs in the build job after `go test` and `go vet`, from the reposit
 | `RELEASE_TAG` | `v` followed by the version, for example `v1.2.0` |
 | `RELEASE_ASSETS_DIR` | An empty directory; every file the command leaves in it becomes a release asset |
 
+When the command needs [Bun](https://bun.com), for example to build a web app the Go binaries embed, set the optional `bun-version-file` input to a file in the repository that names the Bun version:
+
+```yaml
+    with:
+      assets-command: ./scripts/release-assets.sh
+      bun-version-file: web/package.json
+```
+
+The build job installs Bun with `oven-sh/setup-bun`, without the action's cache, right before the command. The action reads the version from the file:
+
+| File | Version it reads |
+| :-- | :-- |
+| `package.json` | `packageManager`, for example `"bun@1.2.3"`, else `engines.bun`. The action keeps a `+sha512.…` suffix, so write the bare `bun@1.2.3`. |
+| `.bun-version` or `.bumrc` | The whole file, for example `1.2.3` |
+| `.tool-versions` | The `bun` line, for example `bun 1.2.3` |
+
+If the file is missing or names no version, the action logs a warning, tries the repository's root `package.json`, and otherwise installs the latest Bun; the release goes on. Pin an exact version so the release builds with the Bun the project was tested with. Run `bun install --frozen-lockfile` in the command so the lockfile decides every package.
+
 The publish job creates the tag after the build, so on a first attempt the tag does not exist yet while the command runs; a retry after an interrupted run may find it already pointing at the release commit. Tools that read the version from a Git tag should take it from these variables instead.
 
 ```mermaid
@@ -140,7 +158,7 @@ flowchart LR
 
 | Rule | Detail |
 | :-- | :-- |
-| Environment | The build job's read-only token, no secrets, no OIDC, `ubuntu-24.04`, the Go version from `go.mod`, and the job's 30-minute limit. Install tools from the command at pinned versions, for example with `go run <module>@<version>`, which Go verifies against the public checksum database. |
+| Environment | The build job's read-only token, no secrets, no OIDC, `ubuntu-24.04`, the Go version from `go.mod`, Bun from `bun-version-file` when it is set, and the job's 30-minute limit. Install tools from the command at pinned versions, for example with `go run <module>@<version>`, which Go verifies against the public checksum database. |
 | Names | Regular files directly in `RELEASE_ASSETS_DIR`, named with letters, digits, `.`, `_` and `-`, starting and ending with a letter or digit, not differing only in letter case, and not `release-go.zip`. Names are kept as given, so a name without a version keeps working through `releases/latest/download/<name>`. |
 | Failure | A failing command, or one that leaves no files, stops the release before anything is tagged or published. |
 | Integrity | The release bundle records each file's SHA-256. The publish job checks every file against it, attaches the files to the draft release next to `release-go.zip`, and only then publishes the release. The bundle holds digests, not the files, so the release stores each file once. |
