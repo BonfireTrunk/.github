@@ -11,6 +11,7 @@ GO = "b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
 UPLOAD = "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 DOWNLOAD = "9000827ccba6bdab643e8b6fd33ac0654aef8333"
 AUTH = "3268eb413133e2960fa4ae0e963ca76380c54cd9"
+BUN = "0c5077e51419868618aeaa5fe8019c62421857d6"
 NPM = "12.2.2"
 
 # Pushes that are not releases stay out of the release concurrency group so they
@@ -60,6 +61,10 @@ def render(kind):
     else:
         tool_input = """      assets-command:
         description: Optional shell command, run after the tests in the read-only build job, that writes release files into $RELEASE_ASSETS_DIR
+        type: string
+        default: ''
+      bun-version-file:
+        description: Optional file naming the Bun version to install before assets-command, such as package.json or .bun-version; without one, the version in the root package.json, else the latest Bun
         type: string
         default: ''
 """
@@ -144,6 +149,11 @@ jobs:
         run: |
           go test ./...
           go vet ./...
+      - uses: oven-sh/setup-bun@{BUN} # v2.2.0
+        if: steps.prepare.outputs.restored != 'true' && inputs.bun-version-file != ''
+        with:
+          bun-version-file: ${{{{ inputs.bun-version-file }}}}
+          no-cache: true
       - name: Build release assets
         if: steps.prepare.outputs.restored != 'true' && inputs.assets-command != ''
         shell: bash
