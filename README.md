@@ -43,7 +43,7 @@ concurrency:
 
 jobs:
   build:
-    uses: BonfireTrunk/.github/.github/workflows/maven-build.yml@prime
+    uses: BonfireTrunk/.github/.github/workflows/maven-build.yml@v1.0.0
 ```
 
 `.github/workflows/release.yml`:
@@ -67,7 +67,7 @@ jobs:
     permissions:
       contents: write
       packages: write
-    uses: BonfireTrunk/.github/.github/workflows/maven-release.yml@prime
+    uses: BonfireTrunk/.github/.github/workflows/maven-release.yml@v1.0.0
     secrets:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
       CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
@@ -88,7 +88,7 @@ permissions: {}
 
 jobs:
   cla:
-    uses: BonfireTrunk/.github/.github/workflows/cla-check.yml@prime
+    uses: BonfireTrunk/.github/.github/workflows/cla-check.yml@v1.0.0
 ```
 
 A release is a pull request titled `Release X.Y.Z` that sets that version in `pom.xml` and adds a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`. Merging it builds and signs the release once, publishes it to GitHub Packages, creates the tag `vX.Y.Z` with its GitHub release, and then uploads it to Maven Central. If the Maven Central step fails, for example because the organization is over Central's monthly publishing limits, re-run the failed job or run the release workflow on the tag later; the run skips whatever is already done. Maven Central is where users get the library; GitHub Packages requires a token even to download public packages. The library also needs the Maven Wrapper (`./mvnw`) and access to the four release secrets, which are organization secrets limited to selected repositories.
@@ -106,3 +106,23 @@ To use snapshots locally, add a `github` server with a personal access token (cl
 ## Go, npm and Rust packages
 
 The non-Maven workflows have a separate, intentionally strict release contract for one public root package, crate, or module. They never receive inherited secrets. Their build jobs use a read-only token; a separate release job receives only the narrow permissions it needs. See [package workflow setup](docs/package-workflows.md) for the caller files, release format, OIDC registry setup, retry behavior, and the project-layout limits.
+
+## Versions
+
+Callers name a shared workflow by a release of this repository, for example `maven-build.yml@v1.0.0`. The examples use `v1.0.0`; use the newest version on the [releases page](https://github.com/BonfireTrunk/.github/releases). Never name `prime` or another branch: every merge here would then change what runs in every caller's release job, which holds that repository's publishing secrets and tokens, without a review in the caller.
+
+This repository has GitHub's immutable releases turned on. Once a version is published, its tag cannot be moved or deleted while the release exists, and if the release is deleted its tag name can never be used again. So `@v1.0.0` always runs the same code, or fails. A tag without a published release has no such protection, so use only versions listed as releases. Dependabot version updates for the `github-actions` ecosystem offer newer versions to a caller as pull requests.
+
+| Part | Raised when | Example |
+| :-- | :-- | :-- |
+| Major | A caller must change its files or settings to keep working | An input, secret or permission is renamed, removed or newly required; a check name changes; a project layout that passed before is refused |
+| Minor | Callers gain something they can opt into | A new workflow or a new optional input |
+| Patch | Anything else | A fix that needs no change in the caller |
+
+To publish a version, merge the change into `prime`, then create the release from that merge commit:
+
+```bash
+gh release create v1.1.0 --repo BonfireTrunk/.github --target <merge-commit-sha> --generate-notes
+```
+
+Changes that touch no workflow, such as the profile or the issue templates, need no version: GitHub reads those files from `prime`.
