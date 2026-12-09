@@ -138,15 +138,23 @@ When the command needs [Bun](https://bun.com), for example to build a web app th
       bun-version-file: web/package.json
 ```
 
-The build job installs Bun with `oven-sh/setup-bun`, without the action's cache, right before the command. The action reads the version from the file:
+The build job installs Bun right before the command; without `assets-command` the input has no effect. It reads the version from the file:
 
 | File | Version it reads |
 | :-- | :-- |
-| `package.json` | `packageManager`, for example `"bun@1.2.3"`, else `engines.bun`. The action keeps a `+sha512.…` suffix, so write the bare `bun@1.2.3`. |
-| `.bun-version` or `.bumrc` | The whole file, for example `1.2.3` |
-| `.tool-versions` | The `bun` line, for example `bun 1.2.3` |
+| `package.json` | `packageManager`, for example `"bun@1.2.3"`; a `+sha512.…` suffix is ignored |
+| `.bun-version` | The whole file, for example `1.2.3`, or `latest` |
 
-If the file is missing or names no version, the action logs a warning, tries the repository's root `package.json`, and otherwise installs the latest Bun; the release goes on. Pin an exact version so the release builds with the Bun the project was tested with. Run `bun install --frozen-lockfile` in the command so the lockfile decides every package.
+If the file is missing or names no version, the job logs a warning and installs the latest stable Bun: the latest GitHub release of `oven-sh/bun`, which is never a draft or a prerelease. A range such as `1.2.x`, a prerelease, or another file name stops the release. Pin an exact version so the release builds with the Bun the project was tested with.
+
+| Check | What the job does |
+| :-- | :-- |
+| Download | `bun-linux-x64.zip` from that Bun release, or `bun-linux-x64-baseline.zip` on a CPU without AVX2, as Bun's own installer does |
+| Checksum | Compares the zip's SHA-256 with the release's `SHASUMS256.txt` and stops the release on a mismatch. Both files come from the same release, so this catches a corrupted or altered download, not files replaced in the release itself. |
+| Version | Runs the binary and stops the release unless it reports the expected version |
+| Install | Puts `bun` and `bunx` on the PATH for the command |
+
+Run `bun install --frozen-lockfile` in the command so the lockfile decides every package.
 
 The publish job creates the tag after the build, so on a first attempt the tag does not exist yet while the command runs; a retry after an interrupted run may find it already pointing at the release commit. Tools that read the version from a Git tag should take it from these variables instead.
 
@@ -215,7 +223,7 @@ If a registry reports a partial or conflicting version, stop and investigate the
 
 ## Maintaining these workflows
 
-Release workflow YAML and `rust-build.yml` are generated from `.github/release-tools/`; do not hand-edit the generated files. Install [actionlint](https://github.com/rhysd/actionlint) on your PATH (validated here with 1.7.12). actionlint 1.7.12 does not yet know GitHub's documented `concurrency.queue` key ([rhysd/actionlint#657](https://github.com/rhysd/actionlint/issues/657)), so the command ignores exactly that message. After changing a helper or renderer, run:
+Release workflow YAML and `rust-build.yml` are generated from `.github/release-tools/`; do not hand-edit the generated files. The organization allows only GitHub-owned and BonfireTrunk actions, and GitHub rejects a whole workflow at startup when any `uses:` breaks that rule, even in a step that would be skipped. `test_release.py` checks that `go-release.yml`, `npm-release.yml` and `rust-build.yml` use only `actions/*`. `rust-release.yml` also uses `rust-lang/crates-io-auth-action`, which that policy does not allow. Install [actionlint](https://github.com/rhysd/actionlint) on your PATH (validated here with 1.7.12). actionlint 1.7.12 does not yet know GitHub's documented `concurrency.queue` key ([rhysd/actionlint#657](https://github.com/rhysd/actionlint/issues/657)), so the command ignores exactly that message. After changing a helper or renderer, run:
 
 ```bash
 python3 .github/release-tools/render.py

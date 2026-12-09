@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import textwrap
 import tempfile
@@ -19,7 +20,7 @@ def load_release_tools():
     """Load the same concatenated helpers that render.py embeds in workflows."""
     module = types.ModuleType("release_tools_under_test")
     module.__file__ = str(TOOLS_DIRECTORY / "common.py")
-    for filename in ("common.py", "prepare.py", "bundle.py", "publish.py"):
+    for filename in ("common.py", "prepare.py", "bundle.py", "publish.py", "bun.py"):
         source = TOOLS_DIRECTORY / filename
         exec(compile(source.read_text(), source, "exec"), module.__dict__)
     return module
@@ -447,20 +448,156 @@ class RenderTest(unittest.TestCase):
                 self.assertNotIn("inputs.assets-command", RENDER.render(kind))
                 self.assertNotIn("${{ runner.temp }}/release-assets", RENDER.render(kind))
 
-    def test_only_go_installs_bun_from_the_version_file_before_the_assets_command(self):
+    def test_only_go_installs_bun_with_the_embedded_helper_before_the_assets_command(self):
         workflow = RENDER.render("go")
         self.assertEqual(workflow.count("${{ inputs.bun-version-file }}"), 1)
-        self.assertIn(f"      - uses: oven-sh/setup-bun@{RENDER.BUN} # v2.2.0\n"
-                      "        if: steps.prepare.outputs.restored != 'true' && inputs.bun-version-file != ''\n"
-                      "        with:\n"
-                      "          bun-version-file: ${{ inputs.bun-version-file }}\n"
-                      "          no-cache: true\n", workflow)
-        self.assertLess(workflow.index("go vet ./..."), workflow.index("oven-sh/setup-bun@"))
-        self.assertLess(workflow.index("oven-sh/setup-bun@"), workflow.index("name: Build release assets"))
+        self.assertIn("      - name: Install Bun and verify its checksum\n"
+                      "        if: steps.prepare.outputs.restored != 'true' && inputs.bun-version-file != '' && inputs.assets-command != ''\n"
+                      "        env:\n"
+                      "          GH_TOKEN: ${{ github.token }}\n"
+                      "          BUN_VERSION_FILE: ${{ inputs.bun-version-file }}\n", workflow)
+        self.assertIn("          if __name__ == \"__main__\":\n              install_bun()\n", workflow)
+        self.assertLess(workflow.index("go vet ./..."), workflow.index("name: Install Bun"))
+        self.assertLess(workflow.index("name: Install Bun"), workflow.index("name: Build release assets"))
         for kind in ("npm", "rust"):
             with self.subTest(kind=kind):
                 self.assertNotIn("bun-version-file", RENDER.render(kind))
-                self.assertNotIn("setup-bun", RENDER.render(kind))
+                self.assertNotIn("install_bun", RENDER.render(kind))
+
+    def test_go_npm_and_rust_build_workflows_use_only_github_owned_actions(self):
+        # The organization allows only GitHub-owned and BonfireTrunk actions, and GitHub
+        # rejects a whole workflow at startup for any other uses:, even in a skipped step.
+        workflows = {"go-release": RENDER.render("go"), "npm-release": RENDER.render("npm"),
+                     "rust-build": RENDER.render_rust_build()}
+        for name, workflow in workflows.items():
+            with self.subTest(workflow=name):
+                actions = re.findall(r"(?m)^\s*(?:-\s+)?uses:\s*(\S+)", workflow)
+                self.assertTrue(actions)
+                for action in actions:
+                    self.assertTrue(action.startswith("actions/"), action)
+
+
+class BunTest(unittest.TestCase):
+    def version_from(self, name, content=None):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / name
+            if content is not None:
+                path.write_text(content)
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                return TOOLS.requested_bun_version(str(path)), printed.getvalue()
+
+    def test_reads_an_exact_version(self):
+        for name, content in (("package.json", '{"packageManager": "bun@1.4.5"}'),
+                              ("package.json", '{"packageManager": "bun@1.4.5+sha512.abc"}'),
+                              (".bun-version", "1.4.5\n")):
+            with self.subTest(name=name, content=content):
+                self.assertEqual(self.version_from(name, content), ("1.4.5", ""))
+
+    def test_latest_stable_when_the_file_names_no_version(self):
+        for name, content, warned in (("package.json", '{"name": "web"}', True),
+                                      ("package.json", '{"packageManager": "npm@11.0.0"}', True),
+                                      (".bun-version", "\n", True),
+                                      (".bun-version", "latest\n", False),
+                                      ("package.json", None, True)):
+            with self.subTest(name=name, content=content):
+                version, printed = self.version_from(name, content)
+                self.assertIsNone(version)
+                self.assertEqual("::warning::" in printed, warned)
+
+    def test_rejects_ranges_prereleases_malformed_files_and_other_names(self):
+        for name, content in ((".bun-version", "1.4.x"), (".bun-version", "1.4.5-canary.1"),
+                              ("package.json", '{"packageManager": "bun@^1.4"}'), ("package.json", '{"packageManager": "bun@latest"}'),
+                              ("package.json", '{"packageManager": 5}'), ("package.json", "[]"), ("package.json", "{"),
+                              (".tool-versions", "bun 1.4.5")):
+            with self.subTest(name=name, content=content), self.assertRaises(ValueError):
+                self.version_from(name, content)
+
+    def test_latest_version_comes_from_the_latest_release_tag(self):
+        with patch.object(TOOLS, "request", return_value={"tag_name": "bun-v1.4.5"}) as request:
+            self.assertEqual(TOOLS.latest_bun_version(), "1.4.5")
+        self.assertEqual(request.call_args.args[0], "https://api.github.com/repos/oven-sh/bun/releases/latest")
+        with patch.object(TOOLS, "request", return_value={"tag_name": "canary"}), self.assertRaises(ValueError):
+            TOOLS.latest_bun_version()
+
+    def test_picks_the_baseline_build_without_avx2(self):
+        for flags, asset in (("fpu sse4_2 avx avx2 bmi2", "bun-linux-x64"), ("fpu sse4_2 avx", "bun-linux-x64-baseline")):
+            with self.subTest(asset=asset), patch.object(TOOLS.os, "uname", return_value=Mock(sysname="Linux", machine="x86_64")), \
+                    patch.object(TOOLS.Path, "read_text", return_value="flags\t: " + flags + "\n"):
+                self.assertEqual(TOOLS.bun_asset(), asset)
+        with patch.object(TOOLS.os, "uname", return_value=Mock(sysname="Linux", machine="aarch64")), self.assertRaises(ValueError):
+            TOOLS.bun_asset()
+
+    def install(self, root, recorded_digest=None, reported="1.4.5", sums=None, member="bun-linux-x64/bun", pinned="1.4.5\n"):
+        binary = b"bun executable bytes"
+        archive = io.BytesIO()
+        with TOOLS.zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr(member, binary)
+
+        def download(command, check):
+            directory = Path(command[command.index("--dir") + 1])
+            (directory / "bun-linux-x64.zip").write_bytes(archive.getvalue())
+            digest = recorded_digest or TOOLS.hashlib.sha256(archive.getvalue()).hexdigest()
+            (directory / "SHASUMS256.txt").write_text(sums if sums is not None else
+                                                      f"{'0' * 64}  bun-linux-x64-baseline.zip\n{digest}  bun-linux-x64.zip\n")
+
+        (root / ".bun-version").write_text(pinned)
+        (root / "path").write_text("")
+        environment = {"BUN_VERSION_FILE": str(root / ".bun-version"), "RUNNER_TEMP": str(root),
+                       "GITHUB_PATH": str(root / "path"), "GH_TOKEN": "read-only-token"}
+        with patch.dict(os.environ, environment), patch.object(TOOLS, "bun_asset", return_value="bun-linux-x64"), \
+                patch.object(TOOLS, "request", return_value={"tag_name": "bun-v1.4.5"}) as latest, \
+                patch.object(TOOLS.subprocess, "run", side_effect=download) as run, \
+                patch.object(TOOLS, "run", return_value=reported) as version, contextlib.redirect_stdout(io.StringIO()):
+            TOOLS.install_bun()
+        return binary, run, version, latest
+
+    def test_installs_the_verified_binary_on_the_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary, run, version, latest = self.install(root)
+            latest.assert_not_called()
+            self.assertNotIn("GH_TOKEN", version.call_args.kwargs["env"])
+            command = run.call_args.args[0]
+            self.assertEqual(command[:6], ["gh", "release", "download", "bun-v1.4.5", "--repo", "oven-sh/bun"])
+            self.assertIn("bun-linux-x64.zip", command)
+            executable = root / "bun" / "bin" / "bun"
+            self.assertEqual(executable.read_bytes(), binary)
+            self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(os.readlink(root / "bun" / "bin" / "bunx"), "bun")
+            self.assertEqual((root / "path").read_text(), str(root / "bun" / "bin") + "\n")
+
+    def test_installs_the_latest_stable_release_when_the_file_names_none(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, run, _, latest = self.install(Path(temporary), pinned="latest\n")
+            latest.assert_called_once()
+            self.assertEqual(run.call_args.args[0][3], "bun-v1.4.5")
+
+    def test_a_checksum_mismatch_installs_nothing(self):
+        cases = {"mismatch": {"recorded_digest": "f" * 64},
+                 "no entry": {"sums": f"{'0' * 64}  bun-linux-x64-baseline.zip\n"},
+                 "duplicate entries": {"sums": f"{'0' * 64}  bun-linux-x64.zip\n{'0' * 64}  bun-linux-x64.zip\n"}}
+        for case, arguments in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with self.assertRaisesRegex(ValueError, "does not match the SHA-256"):
+                    self.install(root, **arguments)
+                self.assertFalse((root / "bun").exists())
+                self.assertEqual((root / "path").read_text(), "")
+
+    def test_an_archive_without_the_binary_installs_nothing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(ValueError, "has no bun-linux-x64/bun"):
+                self.install(root, member="bun-linux-x64/other")
+            self.assertFalse((root / "bun").exists())
+            self.assertEqual((root / "path").read_text(), "")
+
+    def test_a_binary_reporting_another_version_is_not_put_on_the_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(ValueError, "reports a version other than 1.4.5"):
+                self.install(root, reported="1.4.4")
+            self.assertEqual((root / "path").read_text(), "")
 
 
 class PublishTest(unittest.TestCase):
