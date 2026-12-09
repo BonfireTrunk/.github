@@ -2,7 +2,7 @@
 
 These reusable workflows publish one public root Go module, npm package, or Rust crate. They are for ordinary single-package repositories, not monorepos or workspaces. Maven has its own contract in the [repository README](../README.md).
 
-All callers should pin the shared workflow to a reviewed full commit SHA. Do not use a mutable branch or tag for a workflow that can publish packages. Replace `<shared-workflow-commit>` below with the commit you reviewed.
+Callers name the shared workflow by a release of this repository, such as `@v1.0.0`, never by a branch. [Versions](../README.md#versions) explains why and how versions are numbered.
 
 ## Caller workflows
 
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   build:
-    uses: BonfireTrunk/.github/.github/workflows/go-build.yml@<shared-workflow-commit>
+    uses: BonfireTrunk/.github/.github/workflows/go-build.yml@v1.0.0
 ```
 
 For npm, call `npm-build.yml`; it accepts the optional `node-version` input, which defaults to `24`. For Rust, call `rust-build.yml`; it accepts the optional `toolchain` input, which defaults to `stable`. The Rust build and release accept the same toolchains: `stable`, `beta`, `nightly`, a dated channel, or a numeric toolchain with a complete `X.Y.Z` version. The Rust build also runs `cargo package`, so packaging problems show up in the pull request instead of at release time.
@@ -46,7 +46,7 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: BonfireTrunk/.github/.github/workflows/go-release.yml@<shared-workflow-commit>
+    uses: BonfireTrunk/.github/.github/workflows/go-release.yml@v1.0.0
     with:
       release-environment: release # default; replace only with another existing environment
 ```
@@ -58,7 +58,7 @@ For npm, use `npm-release.yml` and add `packages: write` and `id-token: write`:
       contents: write
       packages: write
       id-token: write
-    uses: BonfireTrunk/.github/.github/workflows/npm-release.yml@<shared-workflow-commit>
+    uses: BonfireTrunk/.github/.github/workflows/npm-release.yml@v1.0.0
     with:
       release-environment: release # default; replace only with another existing environment
 ```
@@ -69,7 +69,7 @@ For Rust, use `rust-release.yml` and add `id-token: write`:
     permissions:
       contents: write
       id-token: write
-    uses: BonfireTrunk/.github/.github/workflows/rust-release.yml@<shared-workflow-commit>
+    uses: BonfireTrunk/.github/.github/workflows/rust-release.yml@v1.0.0
     with:
       release-environment: release # default; replace only with another existing environment
 ```
@@ -117,7 +117,7 @@ The caller repository must be public. Protect its default branch and release tag
 `go-release.yml` can attach files the repository builds, such as binaries and a checksum file, to the GitHub release. Set the optional `assets-command` input to a shell command:
 
 ```yaml
-    uses: BonfireTrunk/.github/.github/workflows/go-release.yml@<shared-workflow-commit>
+    uses: BonfireTrunk/.github/.github/workflows/go-release.yml@v1.0.0
     with:
       assets-command: ./scripts/release-assets.sh
 ```
